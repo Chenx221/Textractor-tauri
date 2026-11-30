@@ -10,7 +10,29 @@ fn main() {
     tauri_build::build();
 
     println!("cargo:rustc-env=BUILD_TIME={}", build_time());
+    delay_load_common_controls();
 }
+
+/// 让 comctl32.dll 变成**延迟加载**。
+///
+/// 背景：`rfd`（tauri-plugin-dialog 的依赖）静态引用了 `TaskDialogIndirect`，这个函数
+/// 只有 ComCtl32 **v6** 才导出。应用包有 tauri-build 注入的清单，系统会加载 v6；
+/// 但 `cargo test` 编出来的测试进程没有清单，拿到的是 System32 里的 5.82 —— 加载器
+/// 在进程启动时就找不到该入口点，直接以 `STATUS_ENTRYPOINT_NOT_FOUND` 退出。
+///
+/// 延迟加载把它改成"首次调用时再解析"：我们的测试从不弹消息框，于是永远不会解析
+/// `TaskDialogIndirect`；应用包里有 v6，真调用也没问题。
+///
+/// 之前试过给链接器塞一份清单（`/MANIFESTINPUT`），但 app 已经通过 tauri-build 的
+/// `resource.lib` 带了一份 RT_MANIFEST，会撞上 `CVT1100: duplicate resource`。
+#[cfg(windows)]
+fn delay_load_common_controls() {
+    println!("cargo:rustc-link-arg=/DELAYLOAD:comctl32.dll");
+    println!("cargo:rustc-link-arg=delayimp.lib");
+}
+
+#[cfg(not(windows))]
+fn delay_load_common_controls() {}
 
 /// 编译时刻（本地时区），形如 `2026-09-30 01:40:20 +08:00`。
 ///
