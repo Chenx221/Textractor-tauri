@@ -258,6 +258,37 @@ export function ExtraWindowApp() {
     };
   }, [setBufferBoth]);
 
+  // 主窗口重载了自定义词典：一次性把新的罗马音同步进本地缓冲与当前显示
+  // （主窗口那边是批量算的，只发一条事件，不逐块发）。
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<Record<string, string>>("extra-window-romanji", (event) => {
+      if (disposed) return;
+      const updates = event.payload;
+      setPayload((prev) => {
+        const romanji = prev ? updates[prev.id] : undefined;
+        return prev && romanji !== undefined ? { ...prev, romanji } : prev;
+      });
+      let changed = false;
+      const next = bufferRef.current.map((entry) => {
+        const romanji = updates[entry.id];
+        if (romanji === undefined) return entry;
+        changed = true;
+        return { ...entry, romanji };
+      });
+      if (changed) setBufferBoth(next);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [setBufferBoth]);
+
   // 主窗口返回的历史批次：前插到缓冲头部，光标移到紧邻当前位置之前的一条。
   useEffect(() => {
     if (!isTauri()) return;

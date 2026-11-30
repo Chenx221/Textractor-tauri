@@ -44,6 +44,8 @@ interface ExtensionsContextValue {
   ) => Promise<TranslateOutcome>;
   /** 罗马音标注：若启用了 romanji 工具则返回罗马音，否则返回 null。 */
   romanizeJa: (text: string) => Promise<string | null>;
+  /** 批量版 romanizeJa（重载词典后刷新历史块，避免逐块 IPC）。 */
+  romanizeJaMany: (texts: string[]) => Promise<(string | null)[]>;
 }
 
 function isTauri(): boolean {
@@ -460,6 +462,28 @@ export function useExtensions(): ExtensionsContextValue {
     [extensions],
   );
 
+  /**
+   * 批量罗马音（重载自定义词典后刷新全部历史块用）。
+   * 一次 IPC 算完整批，避免"每块一次 invoke + 每块一次 setState"。
+   */
+  const romanizeJaMany = useCallback(
+    async (texts: string[]): Promise<(string | null)[]> => {
+      if (texts.length === 0) return [];
+      if (!isTauri()) return texts.map(() => null);
+      const enabled = extensions.some(
+        (ext) => ext.kind === "tool" && ext.tool === "romanji" && ext.enabled,
+      );
+      if (!enabled) return texts.map(() => null);
+      try {
+        const out = await invoke<string[]>("romanize_many", { texts });
+        return out.length === texts.length ? out : texts.map(() => null);
+      } catch {
+        return texts.map(() => null);
+      }
+    },
+    [extensions],
+  );
+
   return {
     extensions,
     hasEnabledTranslationProvider,
@@ -476,5 +500,6 @@ export function useExtensions(): ExtensionsContextValue {
     translate,
     translateWith,
     romanizeJa,
+    romanizeJaMany,
   };
 }

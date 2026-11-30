@@ -272,7 +272,7 @@ mod tests {
 
         let user_dict = root.join(romanji::USER_DICT_FILE_NAME);
         fs::write(&user_dict, "刀哉\tとうや\n").unwrap();
-        let state = romanji::reload();
+        let state = romanji::reload_user_dict();
         println!("user dictionary state: {state:?}");
         assert_eq!(state.entries, 1, "user dictionary was not parsed");
 

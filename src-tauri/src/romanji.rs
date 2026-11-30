@@ -54,6 +54,12 @@ pub struct UserDictState {
 /// 分词器缓存：`None` = 词典未安装或加载失败。
 static SEGMENTER: OnceLock<Mutex<Option<Segmenter>>> = OnceLock::new();
 
+/// 已加载的 IPADIC 词典缓存。
+///
+/// 只改自定义词典时**不需要**重新读那 45MB 的系统词典：`Dictionary` 内部全是
+/// `Arc<...>`，克隆只增加引用计数。安装/删除词典（目录内容变了）时才清空它。
+static DICTIONARY: OnceLock<Mutex<Option<Dictionary>>> = OnceLock::new();
+
 /// 加载失败标记：避免每个文本块都重试加载数十 MB 的词典。
 static LOAD_FAILED: AtomicBool = AtomicBool::new(false);
 
@@ -108,16 +114,26 @@ pub fn invalidate() {
     if let Ok(mut state) = user_state().lock() {
         *state = UserDictState::default();
     }
+    if let Ok(mut slot) = dictionary_cache().lock() {
+        *slot = None;
+    }
     if let Ok(mut guard) = cache().lock() {
         *guard = None;
     }
 }
 
-/// 丢弃缓存并立即重新加载（IPADIC + 自定义词典），返回自定义词典的结果。
-/// 供“重载词典”按钮调用：能立刻把自定义词典里的语法错误反馈给界面。
-pub fn reload() -> UserDictState {
-    invalidate();
-    // 触发一次加载：缓存已清空，`loaded()` 会重新读取词典与自定义词典。
+/// 只重载自定义词典（改完 txt 后点"重载"）：保留已加载的 IPADIC，
+/// 只重建用户词典与分词器。
+///
+/// 之前这里走的是 [`invalidate`] + 重新 `load_dictionary`，等于为了几个用户词条
+/// 把 45MB 的 IPADIC 重新读一遍（还要重新分页），所以按钮要转很久。
+pub fn reload_user_dict() -> UserDictState {
+    if let Ok(mut guard) = cache().lock() {
+        *guard = None;
+    }
+    if let Ok(mut state) = user_state().lock() {
+        *state = UserDictState::default();
+    }
     drop(loaded());
     user_dict_state()
 }
@@ -284,6 +300,24 @@ fn cache() -> &'static Mutex<Option<Segmenter>> {
     SEGMENTER.get_or_init(|| Mutex::new(None))
 }
 
+fn dictionary_cache() -> &'static Mutex<Option<Dictionary>> {
+    DICTIONARY.get_or_init(|| Mutex::new(None))
+}
+
+/// 取（必要时加载）IPADIC 词典；已加载过时只做一次引用计数克隆。
+fn ensure_dictionary(dir: &Path) -> Result<Dictionary, String> {
+    let mut slot = dictionary_cache()
+        .lock()
+        .map_err(|_| "romanji dictionary cache is poisoned".to_string())?;
+    if let Some(dictionary) = slot.as_ref() {
+        return Ok(dictionary.clone());
+    }
+    let path = dir.to_string_lossy().to_string();
+    let dictionary = load_dictionary(&path).map_err(|e| e.to_string())?;
+    *slot = Some(dictionary.clone());
+    Ok(dictionary)
+}
+
 /// 取分词器锁，并确保词典已加载（未安装/加载失败时内部为 `None`）。
 fn loaded() -> Option<MutexGuard<'static, Option<Segmenter>>> {
     let mut guard = cache().lock().ok()?;
@@ -292,16 +326,15 @@ fn loaded() -> Option<MutexGuard<'static, Option<Segmenter>>> {
             return Some(guard);
         };
         let path = dir.to_string_lossy().to_string();
-        match load_dictionary(&path) {
+        match ensure_dictionary(dir) {
             Ok(dictionary) => {
                 // 用户自定义词典（可选）：与 IPADIC 合并，词条优先级更高。
                 let user_dictionary = load_user_dictionary(&dictionary);
                 *guard = Some(Segmenter::new(Mode::Normal, dictionary, user_dictionary));
             }
-            Err(err) => {
+            Err(message) => {
                 // 词典缺失或格式版本不匹配：本次及后续调用都不再重试
                 // （安装/删除词典后会调用 `invalidate` 重置）。
-                let message = err.to_string();
                 eprintln!("[romanji] failed to load ipadic dictionary from {path}: {message}");
                 if let Ok(mut guard) = errors().lock() {
                     *guard = Some(message);
@@ -322,6 +355,25 @@ pub fn romanize_ja(text: &str) -> String {
     let Some(segmenter) = guard.as_mut() else {
         return String::new();
     };
+    romanize_with(segmenter, text)
+}
+
+/// 批量罗马音：重载词典后刷新全部历史块用，避免"每块一次 IPC"。
+/// 词典未安装时返回等长的空串列表。
+pub fn romanize_many(texts: &[String]) -> Vec<String> {
+    let Some(mut guard) = loaded() else {
+        return vec![String::new(); texts.len()];
+    };
+    let Some(segmenter) = guard.as_mut() else {
+        return vec![String::new(); texts.len()];
+    };
+    texts
+        .iter()
+        .map(|text| romanize_with(segmenter, text))
+        .collect()
+}
+
+fn romanize_with(segmenter: &mut Segmenter, text: &str) -> String {
     let Ok(tokens) = segmenter.segment(Cow::Borrowed(text)) else {
         return text.to_string();
     };
@@ -606,5 +658,30 @@ mod tests {
         let parsed = parse_user_dict(USER_DICT_TEMPLATE);
         assert_eq!(parsed.entries.len(), 0);
         assert_eq!(parsed.error, None);
+    }
+
+    /// 一次性基准：量“重载词典”各阶段开销（平时忽略）。
+    ///   $env:ROMANJI_BENCH_DIR="<config>\dict\lindera-ipadic"
+    ///   cargo test --release --lib bench_reload_cost -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn bench_reload_cost() {
+        let dir = std::env::var("ROMANJI_BENCH_DIR").expect("ROMANJI_BENCH_DIR");
+        let t = std::time::Instant::now();
+        let dict = load_dictionary(&dir).expect("load dictionary");
+        println!("load_dictionary        : {:?}", t.elapsed());
+
+        let t = std::time::Instant::now();
+        let seg = Segmenter::new(Mode::Normal, dict.clone(), None);
+        println!("Dictionary::clone+new  : {:?}", t.elapsed());
+
+        let t = std::time::Instant::now();
+        let _ = seg.segment(Cow::Borrowed("今日はいい天気ですね。"));
+        println!("first segment          : {:?}", t.elapsed());
+
+        let t = std::time::Instant::now();
+        let again = load_dictionary(&dir).expect("load dictionary again");
+        println!("load_dictionary (again): {:?}", t.elapsed());
+        drop(again);
     }
 }

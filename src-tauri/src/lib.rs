@@ -616,6 +616,21 @@ async fn romanize_ja(text: String) -> Result<String, String> {
     }
 }
 
+/// 批量罗马音：重载自定义词典后刷新全部历史块，避免"每块一次 IPC"。
+#[tauri::command]
+async fn romanize_many(texts: Vec<String>) -> Result<Vec<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        tauri::async_runtime::spawn_blocking(move || romanji::romanize_many(&texts))
+            .await
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = texts;
+        Ok(Vec::new())
+    }
+}
 /// 罗马音词典状态（是否已安装 / 目录 / 体积）。
 #[tauri::command]
 fn romanji_dict_status(app: tauri::AppHandle) -> Result<RomanjiDictStatus, String> {
@@ -658,7 +673,7 @@ fn romanji_user_dict_open() -> Result<String, String> {
 async fn romanji_user_dict_reload() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        tauri::async_runtime::spawn_blocking(romanji::reload)
+        tauri::async_runtime::spawn_blocking(romanji::reload_user_dict)
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -1609,6 +1624,8 @@ pub fn run() {
             copy_to_clipboard,
             translate_text,
             romanize_ja,
+            romanize_many,
+
             romanji_dict_status,
             romanji_dict_install,
             romanji_dict_uninstall,

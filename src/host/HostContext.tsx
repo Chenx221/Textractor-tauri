@@ -169,6 +169,7 @@ export function HostProvider({ children }: { children: ReactNode }) {
     hasEnabledTranslationProvider,
     activeTranslators,
     romanizeJa,
+    romanizeJaMany,
   } = useExtensions();
   const [connectedPids, setConnectedPids] = useState<number[]>([]);
   const [targets, setTargets] = useState<ProcessInfo[]>([]);
@@ -203,6 +204,8 @@ export function HostProvider({ children }: { children: ReactNode }) {
   pausedRef.current = paused;
   const romanizeRef = useRef(romanizeJa);
   romanizeRef.current = romanizeJa;
+  const romanizeManyRef = useRef(romanizeJaMany);
+  romanizeManyRef.current = romanizeJaMany;
   const targetsRef = useRef(targets);
   targetsRef.current = targets;
   // 手动附加后待选中的 PID：连接事件到达时把它设为当前目标
@@ -663,12 +666,28 @@ export function HostProvider({ children }: { children: ReactNode }) {
     const pending = blocksRef.current.filter(
       (block) => block.romanji !== undefined && block.original.trim() !== "",
     );
-    for (const block of pending) {
-      const romanji = await romanizeRef.current(block.original);
-      if (!romanji) continue;
-      patchBlock(block.id, (current) => ({ ...current, romanji }));
+    if (pending.length === 0) return;
+    // 一次 IPC 算完整批：以前是逐块 await + 逐块 setState，
+    // 几百块时就是几百次往返 + 几百次整表重渲染，"重载词典"要转很久。
+    const results = await romanizeManyRef.current(pending.map((block) => block.original));
+    const updates = new Map<string, string>();
+    pending.forEach((block, index) => {
+      const romanji = results[index];
+      if (romanji) updates.set(block.id, romanji);
+    });
+    if (updates.size === 0) return;
+
+    const next = blocksRef.current.map((block) => {
+      const romanji = updates.get(block.id);
+      return romanji === undefined ? block : { ...block, romanji };
+    });
+    blocksRef.current = next;
+    setBlocks(next);
+    // 悬浮窗里缓冲着的历史块也一次性同步（只发一条事件，不逐块发）。
+    if (isTauri()) {
+      void emit("extra-window-romanji", Object.fromEntries(updates)).catch(() => {});
     }
-  }, [patchBlock]);
+  }, []);
 
   const value = useMemo<HostContextValue>(
     () => ({
