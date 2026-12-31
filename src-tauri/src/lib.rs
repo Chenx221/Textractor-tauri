@@ -842,7 +842,11 @@ fn list_fonts() -> Vec<String> {
 fn list_processes() -> Vec<ProcessInfo> {
     use sysinfo::System;
 
-    let mut sys = System::new_all();
+    // sysinfo 0.40 起 `new_all()` 返回 Result。
+    let mut sys = match System::new_all() {
+        Ok(sys) => sys,
+        Err(_) => return Vec::new(),
+    };
     sys.refresh_all();
 
     #[cfg(target_os = "windows")]
@@ -1714,7 +1718,7 @@ mod tests {
     /// （避免"编译通过但列表为空/字段丢失"这类行为变化）。
     #[test]
     fn sysinfo_enumerates_processes() {
-        let mut system = sysinfo::System::new_all();
+        let mut system = sysinfo::System::new_all().expect("sysinfo should start");
         system.refresh_all();
         let processes = system.processes();
         assert!(

@@ -107,7 +107,8 @@ fn parse_saved_thread(rest: &str) -> Option<SavedThread> {
 /// 进程 exe 全路径（用 sysinfo 枚举）。
 pub fn process_exe(pid: u32) -> Option<String> {
     use sysinfo::{Pid, System};
-    let mut sys = System::new_all();
+    // sysinfo 0.40 起 `new_all()` 返回 Result。
+    let mut sys = System::new_all().ok()?;
     sys.refresh_all();
     sys.process(Pid::from_u32(pid))
         .and_then(|p| p.exe().map(|e| e.to_string_lossy().to_string()))
@@ -151,7 +152,11 @@ pub fn auto_attach_targets(dir: &Path) -> Vec<(String, Vec<u32>)> {
         }
     }
 
-    let mut sys = System::new_all();
+    // sysinfo 0.40 起 `new_all()` 返回 Result。
+    let mut sys = match System::new_all() {
+        Ok(sys) => sys,
+        Err(_) => return Vec::new(),
+    };
     sys.refresh_all();
 
     let mut by_exe: std::collections::BTreeMap<String, Vec<u32>> = std::collections::BTreeMap::new();

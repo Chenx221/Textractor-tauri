@@ -11,7 +11,7 @@ use crate::http;
 use crate::RomanjiDictStatus;
 
 /// 词典版本：与 `Cargo.toml` 中的 `lindera` 版本保持一致。
-pub const DICT_VERSION: &str = "6.2.0";
+pub const DICT_VERSION: &str = "7.4.2";
 
 /// 压缩包内的词典目录名（安装时会去掉这一层目录）。
 const ARCHIVE_DIR: &str = "lindera-ipadic";
